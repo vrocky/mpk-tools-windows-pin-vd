@@ -1,16 +1,16 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text;
+using WindowPin.Services;
 
-namespace WindowPin;
+namespace WindowPin.UI;
 
 /// <summary>
 /// Invisible message-pump form that hosts the system-tray icon and the
-/// global hotkey Ctrl+` (same as the original AHK script).
+/// global hotkey. Supports customizable hotkey and minimize-to-tray behavior.
 /// </summary>
 internal sealed class TrayApp : Form
 {
-    // ── Win32 ─────────────────────────────────────────────────────────────────
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
@@ -20,23 +20,22 @@ internal sealed class TrayApp : Form
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
-    // VK_OEM_3 = 0xC0 → backtick / grave accent on US keyboard layout
-    private const uint VK_OEM_3 = 0xC0;
-
-    // ── Fields ────────────────────────────────────────────────────────────────
     private readonly NotifyIcon              _trayIcon;
     private readonly VirtualDesktopPinHelper _pin;
     private readonly AppLogger               _log;
+    private readonly AppConfig               _config;
     private          GlobalHotkey?           _hotkey;
+    private          bool                    _isClosing;
 
     private readonly Icon _iconPinned;
     private readonly Icon _iconUnpinned;
 
-    // ── Construction ──────────────────────────────────────────────────────────
     public TrayApp(AppLogger log)
     {
         _log = log;
-        // Make the form completely invisible – it only serves as a message pump.
+        _config = new AppConfig(_log);
+        _isClosing = false;
+
         Text            = "WindowPin";
         ShowInTaskbar   = false;
         WindowState     = FormWindowState.Minimized;
@@ -58,21 +57,20 @@ internal sealed class TrayApp : Form
             throw;
         }
 
+        string hotkeyDesc = _config.GetHotkeyDescription();
         _trayIcon = new NotifyIcon
         {
             Icon             = _iconUnpinned,
-            Text             = "Window Pin  –  Ctrl+` to toggle",
+            Text             = $"Window Pin  -  {hotkeyDesc} to toggle",
             Visible          = true,
             ContextMenuStrip = BuildContextMenu(),
         };
 
-        // Double-click tray icon = same as the hotkey
         _trayIcon.DoubleClick += (_, _) => TogglePinForeground();
 
-        _log.Info("Tray icon created.");
+        _log.Info($"Tray icon created. Hotkey: {hotkeyDesc}");
     }
 
-    // ── Form lifecycle ────────────────────────────────────────────────────────
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
@@ -80,22 +78,24 @@ internal sealed class TrayApp : Form
 
         try
         {
+            var (modifiers, vk) = _config.GetHotkey();
             _hotkey = new GlobalHotkey(
                 hwnd:      Handle,
                 id:        1,
-                modifiers: GlobalHotkey.MOD_CONTROL,
-                vk:        VK_OEM_3);
+                modifiers: modifiers,
+                vk:        vk);
 
             _hotkey.HotkeyPressed += (_, _) => TogglePinForeground();
-            _log.Info("Global hotkey Ctrl+` registered successfully.");
+            _log.Info($"Global hotkey registered: {_config.GetHotkeyDescription()}");
         }
         catch (InvalidOperationException ex)
         {
-            _log.Warn($"Could not register Ctrl+` hotkey: {ex.Message}. Tray/menu still available.");
+            string hotkey = _config.GetHotkeyDescription();
+            _log.Warn($"Could not register {hotkey} hotkey: {ex.Message}. Tray/menu still available.");
             MessageBox.Show(
-                $"Could not register Ctrl+` hotkey:\n{ex.Message}\n\n" +
+                $"Could not register {hotkey} hotkey:\n{ex.Message}\n\n" +
                 "Use the tray icon or right-click menu instead.",
-                "Window Pin – Hotkey Error",
+                "Window Pin - Hotkey Error",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
         }
@@ -109,24 +109,44 @@ internal sealed class TrayApp : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        // Minimize to tray unless explicitly closing
+        if (!_isClosing && _config.IsCloseToTrayEnabled())
+        {
+            e.Cancel = true;
+            WindowState = FormWindowState.Minimized;
+            Visible = false;
+
+            if (_config.AreNotificationsEnabled())
+            {
+                _trayIcon.ShowBalloonTip(
+                    timeout: 2000,
+                    tipTitle: "Window Pin",
+                    tipText: "Minimized to system tray. Click to restore.",
+                    tipIcon: ToolTipIcon.Info);
+            }
+
+            _log.Info("Window minimized to tray");
+            return;
+        }
+
+        // Actual close
         _log.Info("Application closing.");
         _hotkey?.Dispose();
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
         _iconPinned.Dispose();
         _iconUnpinned.Dispose();
+        _config.Dispose();
         _log.Dispose();
         base.OnFormClosing(e);
     }
 
-    // ── Core action ───────────────────────────────────────────────────────────
     private void TogglePinForeground()
     {
         try
         {
             IntPtr hwnd = GetForegroundWindow();
 
-            // Ignore if no foreground window or if focus is somehow on our own handle
             if (hwnd == IntPtr.Zero || hwnd == Handle)
             {
                 _log.Info("TogglePin skipped: no valid foreground window.");
@@ -141,7 +161,6 @@ internal sealed class TrayApp : Form
             string state = nowPinned ? "PINNED (all desktops)" : "UNPINNED (own desktop)";
             _log.Info($"TogglePin result     → HWND=0x{hwnd:X}  State={state}  Title=\"{title}\"");
 
-            // Update tray icon and tooltip
             _trayIcon.Icon = nowPinned ? _iconPinned : _iconUnpinned;
             _trayIcon.Text = nowPinned
                 ? $"Window Pin  –  [{TruncateTitle(title, 40)}] pinned"
@@ -176,14 +195,20 @@ internal sealed class TrayApp : Form
     private static string TruncateTitle(string title, int max)
         => title.Length <= max ? title : title[..max] + "…";
 
-    // ── Context menu ──────────────────────────────────────────────────────────
     private ContextMenuStrip BuildContextMenu()
     {
         var menu = new ContextMenuStrip();
 
-        var pinItem = new ToolStripMenuItem("Pin / Unpin active window  (Ctrl+`)");
+        string hotkey = _config.GetHotkeyDescription();
+        var pinItem = new ToolStripMenuItem($"Pin / Unpin active window  ({hotkey})");
         pinItem.Click += (_, _) => TogglePinForeground();
         menu.Items.Add(pinItem);
+
+        menu.Items.Add(new ToolStripSeparator());
+
+        var settingsItem = new ToolStripMenuItem("Settings...");
+        settingsItem.Click += (_, _) => ShowSettings();
+        menu.Items.Add(settingsItem);
 
         menu.Items.Add(new ToolStripSeparator());
 
@@ -194,17 +219,24 @@ internal sealed class TrayApp : Form
         menu.Items.Add(new ToolStripSeparator());
 
         var exitItem = new ToolStripMenuItem("Exit");
-        exitItem.Click += (_, _) => Application.Exit();
+        exitItem.Click += (_, _) => ForceExit();
         menu.Items.Add(exitItem);
 
         return menu;
     }
 
-    // ── Icon generation ───────────────────────────────────────────────────────
-    /// <summary>
-    /// Draws a simple 16×16 push-pin icon at runtime so no embedded resource
-    /// is needed.
-    /// </summary>
+    private void ShowSettings()
+    {
+        var dialog = new SettingsDialog(_config, _log);
+        dialog.ShowDialog();
+    }
+
+    private void ForceExit()
+    {
+        _isClosing = true;
+        Application.Exit();
+    }
+
     private static Icon BuildPinIcon(bool pinned)
     {
         using var bmp = new Bitmap(16, 16);
@@ -215,16 +247,14 @@ internal sealed class TrayApp : Form
 
         if (pinned)
         {
-            // Filled blue pin
             using var headBrush = new SolidBrush(Color.FromArgb(0, 120, 215));
             using var shaftBrush = new SolidBrush(Color.FromArgb(0, 80, 160));
 
-            g.FillEllipse(headBrush, 3, 1, 10, 10);          // pin head
-            g.FillRectangle(shaftBrush, 7, 10, 2, 5);        // pin shaft
+            g.FillEllipse(headBrush, 3, 1, 10, 10);
+            g.FillRectangle(shaftBrush, 7, 10, 2, 5);
         }
         else
         {
-            // Hollow grey pin
             using var headPen  = new Pen(Color.FromArgb(140, 140, 140), 1.5f);
             using var shaftPen = new Pen(Color.FromArgb(140, 140, 140), 1.5f);
 
@@ -235,8 +265,6 @@ internal sealed class TrayApp : Form
         IntPtr hIcon = bmp.GetHicon();
         try
         {
-            // Clone into a managed Icon that owns its own handle, then release
-            // the GDI handle returned by GetHicon().
             return (Icon)Icon.FromHandle(hIcon).Clone();
         }
         finally

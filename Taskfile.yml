@@ -1,0 +1,80 @@
+version: '3'
+
+vars:
+  PROJECT_NAME: WindowPin
+  DOTNET_VERSION: net8.0-windows
+  BUILD_CONFIG: Release
+  DEBUG_CONFIG: Debug
+
+tasks:
+  default:
+    desc: Build the project
+    cmds:
+      - task: build
+
+  build:
+    desc: Build the project in Release configuration
+    cmds:
+      - dotnet build --configuration {{.BUILD_CONFIG}}
+    sources:
+      - src/**/*.cs
+      - '*.csproj'
+
+  build:debug:
+    desc: Build the project in Debug configuration
+    cmds:
+      - dotnet build --configuration {{.DEBUG_CONFIG}}
+
+  run:
+    desc: Run the application
+    cmds:
+      - 'bin/{{.BUILD_CONFIG}}/{{.DOTNET_VERSION}}/{{.PROJECT_NAME}}.exe'
+    deps:
+      - build
+
+  run:debug:
+    desc: Run the application in Debug mode
+    cmds:
+      - 'bin/{{.DEBUG_CONFIG}}/{{.DOTNET_VERSION}}/{{.PROJECT_NAME}}.exe'
+    deps:
+      - build:debug
+
+  clean:
+    desc: Clean build artifacts
+    cmds:
+      - dotnet clean --configuration {{.BUILD_CONFIG}}
+      - dotnet clean --configuration {{.DEBUG_CONFIG}}
+
+  clean:full:
+    desc: Full clean including bin and obj directories
+    cmds:
+      - task: clean
+      - cmd: rm -rf bin obj
+        platforms: [linux, darwin]
+      - cmd: Remove-Item -Recurse -Force bin, obj -ErrorAction SilentlyContinue
+        platforms: [windows]
+
+  restore:
+    desc: Restore NuGet packages
+    cmds:
+      - dotnet restore
+
+  test:
+    desc: Run tests (placeholder for future tests)
+    cmds:
+      - echo "No tests configured yet"
+
+  publish:
+    desc: Publish the application
+    cmds:
+      - dotnet publish --configuration {{.BUILD_CONFIG}} --no-build
+
+  format:
+    desc: Format code with dotnet format
+    cmds:
+      - dotnet format
+
+  help:
+    desc: Display all available tasks
+    cmds:
+      - task --list-all

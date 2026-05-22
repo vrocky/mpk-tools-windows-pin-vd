@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace WindowPin;
+namespace WindowPin.Services;
 
 /// <summary>
 /// Simple thread-safe file logger.

@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace WindowPin;
+namespace WindowPin.Services;
 
 /// <summary>
 /// Registers and manages a single system-wide hotkey via Win32
@@ -8,22 +8,18 @@ namespace WindowPin;
 /// </summary>
 internal sealed class GlobalHotkey : IDisposable
 {
-    // ── Win32 ─────────────────────────────────────────────────────────────────
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-    // ── Modifier flags ────────────────────────────────────────────────────────
     public const uint MOD_ALT     = 0x0001;
     public const uint MOD_CONTROL = 0x0002;
     public const uint MOD_SHIFT   = 0x0004;
     public const uint MOD_WIN     = 0x0008;
-    /// <summary>Prevents auto-repeat while the key is held.</summary>
     public const uint MOD_NOREPEAT = 0x4000;
 
-    // ── WM_HOTKEY message ─────────────────────────────────────────────────────
     private const int WM_HOTKEY = 0x0312;
 
     private readonly IntPtr _hwnd;
